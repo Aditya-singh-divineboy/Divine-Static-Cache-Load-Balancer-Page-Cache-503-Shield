@@ -19,9 +19,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine plugin version
+      - name: Validate config and determine version
         id: version
+        env:
+          CHECK_USER: ${{ secrets.SVN_USERNAME || 'divineboyaditya' }}
+          CHECK_PASS: ${{ secrets.SVN_PASSWORD }}
         run: |
+          if [ -z "$CHECK_USER" ]; then
+            echo "::error::SVN_USERNAME secret is empty."
+            exit 1
+          fi
+          if [ -z "$CHECK_PASS" ]; then
+            echo "::error::SVN_PASSWORD secret is missing or empty. Add it in GitHub Repo -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
           if [ -n "${{ inputs.version }}" ]; then
             VER="${{ inputs.version }}"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -31,10 +42,10 @@ jobs:
             VER=$(grep -i '^Stable tag:' readme.txt | head -n1 | sed -E 's/^Stable tag:[[:space:]]*//I' | tr -d '\r')
           fi
           if [ -z "$VER" ]; then
-            echo "ERROR: Could not determine plugin version."
+            echo "::error::Could not determine plugin version from tag or readme.txt."
             exit 1
           fi
-          echo "Resolved version: $VER"
+          echo "Resolved version: $VER (user: $CHECK_USER)"
           echo "value=$VER" >> "$GITHUB_OUTPUT"
 
       - name: WordPress Plugin Deploy
