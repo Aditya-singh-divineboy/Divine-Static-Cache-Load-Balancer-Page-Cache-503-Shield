@@ -30,7 +30,7 @@ jobs:
             exit 1
           fi
           if [ -z "$CHECK_PASS" ]; then
-            echo "::error::SVN_PASSWORD secret is missing or empty. Add it in GitHub Repo -> Settings -> Secrets and variables -> Actions."
+            echo "::error::SVN_PASSWORD secret is missing or empty."
             exit 1
           fi
           if [ -n "${{ inputs.version }}" ]; then
@@ -42,17 +42,65 @@ jobs:
             VER=$(grep -i '^Stable tag:' readme.txt | head -n1 | sed -E 's/^Stable tag:[[:space:]]*//I' | tr -d '\r')
           fi
           if [ -z "$VER" ]; then
-            echo "::error::Could not determine plugin version from tag or readme.txt."
+            echo "::error::Could not determine plugin version."
             exit 1
           fi
-          echo "Resolved version: $VER (user: $CHECK_USER)"
+          echo "Resolved version: $VER"
           echo "value=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: WordPress Plugin Deploy
-        uses: 10up/action-wordpress-plugin-deploy@stable
+      - name: Deploy to WordPress.org SVN
         env:
           SLUG: divine-static-cache-server-load-503-shield
           VERSION: ${{ steps.version.outputs.value }}
-          ASSETS_DIR: assets
           SVN_USERNAME: ${{ secrets.SVN_USERNAME || 'divineboyaditya' }}
           SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq subversion rsync > /dev/null
+
+          SVN_URL="https://plugins.svn.wordpress.org/${SLUG}"
+          SVN_DIR="$RUNNER_TEMP/svn-${SLUG}"
+          rm -rf "$SVN_DIR"
+
+          svn checkout --depth immediates "$SVN_URL" "$SVN_DIR" --non-interactive --no-auth-cache
+          cd "$SVN_DIR"
+          svn update --set-depth infinity assets trunk --non-interactive --no-auth-cache
+          svn update --set-depth immediates tags --non-interactive --no-auth-cache
+
+          echo "Syncing plugin files to trunk/..."
+          rsync -rc --exclude-from="$GITHUB_WORKSPACE/.distignore" "$GITHUB_WORKSPACE/" "$SVN_DIR/trunk/" --delete --delete-excluded
+
+          if [ -d "$GITHUB_WORKSPACE/assets/" ]; then
+            echo "Syncing screenshots to assets/..."
+            rsync -rc "$GITHUB_WORKSPACE/assets/" "$SVN_DIR/assets/" --delete
+          fi
+
+          if [ -d "$SVN_DIR/assets" ]; then
+            svn add --force "$SVN_DIR/assets/"* > /dev/null 2>&1 || true
+            find "$SVN_DIR/assets" -maxdepth 1 -name "*.png" -exec svn propset svn:mime-type "image/png" {} + || true
+            find "$SVN_DIR/assets" -maxdepth 1 -name "*.jpg" -exec svn propset svn:mime-type "image/jpeg" {} + || true
+          fi
+
+          svn add --force "$SVN_DIR/trunk" > /dev/null
+          svn status | awk '/^!/ {print $2}' | xargs -r svn rm > /dev/null || true
+
+          if [ ! -d "$SVN_DIR/tags/$VERSION" ]; then
+            echo "Creating tags/$VERSION..."
+            svn cp "$SVN_DIR/trunk" "$SVN_DIR/tags/$VERSION"
+          else
+            echo "tags/$VERSION already exists; updating trunk/assets only."
+          fi
+
+          svn status
+
+          set +e
+          COMMIT_OUT=$(svn commit -m "Deploy version $VERSION from GitHub" --non-interactive --no-auth-cache --username "$SVN_USERNAME" --password "$SVN_PASSWORD" 2>&1)
+          RC=$?
+          set -e
+          echo "$COMMIT_OUT"
+          if [ $RC -ne 0 ]; then
+            FIRST_ERR=$(echo "$COMMIT_OUT" | grep -E 'svn: E|Authentication|Forbidden|Unauthorized|error' | head -n 3 | tr '\n' ' ')
+            echo "::error::SVN commit failed (exit $RC): ${FIRST_ERR:-Unknown SVN error}"
+            exit 1
+          fi
+          echo "Successfully deployed $SLUG version $VERSION to WordPress.org!"
