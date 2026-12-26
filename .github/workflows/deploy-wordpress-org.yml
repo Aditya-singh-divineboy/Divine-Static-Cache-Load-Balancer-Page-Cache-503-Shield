@@ -5,6 +5,11 @@ on:
     tags:
       - '*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to deploy (leave blank to auto-read Stable tag from readme.txt)'
+        required: false
+        type: string
 
 jobs:
   deploy:
@@ -14,10 +19,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Determine plugin version
+        id: version
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            VER="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VER="${GITHUB_REF#refs/tags/}"
+            VER="${VER#v}"
+          else
+            VER=$(grep -i '^Stable tag:' readme.txt | head -n1 | sed -E 's/^Stable tag:[[:space:]]*//I' | tr -d '\r')
+          fi
+          if [ -z "$VER" ]; then
+            echo "ERROR: Could not determine plugin version."
+            exit 1
+          fi
+          echo "Resolved version: $VER"
+          echo "value=$VER" >> "$GITHUB_OUTPUT"
+
       - name: WordPress Plugin Deploy
         uses: 10up/action-wordpress-plugin-deploy@stable
         env:
           SLUG: divine-static-cache-server-load-503-shield
+          VERSION: ${{ steps.version.outputs.value }}
           ASSETS_DIR: assets
           SVN_USERNAME: ${{ secrets.SVN_USERNAME || 'divineboyaditya' }}
           SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
